@@ -54,8 +54,10 @@ def chunk_file(repo: str, rel: Path, text: str) -> list[Chunk]:
     step = CHUNK_LINES - OVERLAP_LINES
     for start in range(0, max(len(lines), 1), step):
         end = min(start + CHUNK_LINES, len(lines))
-        body = "\n".join(lines[start:end]).strip()
-        if body:
+        # Not stripped: line i of the text must stay line start+i of the file, so a
+        # citation's character position can be turned back into a file line number.
+        body = "\n".join(lines[start:end])
+        if body.strip():
             chunks.append(Chunk(f"{repo}/{rel}:{start + 1}-{end}", repo, str(rel), start + 1, end, body))
         if end >= len(lines):
             break
