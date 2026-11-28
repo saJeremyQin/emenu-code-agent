@@ -28,7 +28,31 @@ cp .env.example .env            # then put your Anthropic API key in .env
 .venv/bin/python -m agent.cli ask "where are Lambda zips stored?" -k 5 --show-context
 ```
 
-<!-- Example answer: paste a real `ask` output here once you have run it. -->
+### Example
+
+```
+$ python -m agent.cli ask "how does a new user become boss"
+
+A new user becomes boss by signing up through the admin website. The decision happens in the
+Cognito post-confirmation Lambda (lambdas/emenu_post_confirmation/index.mjs). The handler starts
+with `let assignedRole = "waiter"`[1]. It then compares the sign-up's client ID with the admin
+site's client ID: if `event.callerContext.clientId === targetClientId`[2], it calls
+AdminAddUserToGroupCommand with group "boss", and only then sets assignedRole = "boss"[3].
+
+The target client ID is not hardcoded: Terraform writes it to the SSM parameter
+/emenu/${var.environment}/web_client_id[4]. ...
+
+Sources:
+  [1] eMenu-backend/lambdas/emenu_post_confirmation/index.mjs:72-86
+  [2] eMenu-backend/lambdas/emenu_post_confirmation/index.mjs:90-92
+  [3] eMenu-backend/lambdas/emenu_post_confirmation/index.mjs:92-105
+  [4] eMenu-backend/infra/main/ssm.tf:24-33
+```
+
+The first version sent the top 8 chunks. It found only the top of `index.mjs` (imports and
+setup), because the handler ranked 13th, so Claude could only say the deciding code was missing.
+Adding the next chunk of each hit's file brought the handler in at the same cost. Step 4 turns
+checks like this into a measured eval.
 
 ## How it works
 
