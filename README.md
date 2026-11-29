@@ -9,7 +9,7 @@ answer that cites the files and lines it came from, and measure answer quality w
 |---|---|---|
 | 1 | Chunk the repos, keyword search (BM25, plain Python) | done |
 | 2 | RAG: send the top chunks + question to Claude, answer with file and line citations | done |
-| 3 | Agent: the LLM calls tools (`search_code`, `read_file`, `grep`) in a loop | |
+| 3 | Agent: the LLM calls tools (`search_code`, `read_file`, `grep`) in a loop | done |
 | 4 | Evals: 20-30 questions with expected facts and sources; score retrieval, correctness, faithfulness, cost | |
 | 5 | Experiments measured by the evals: embeddings vs BM25, chunking, prompts, models (incl. Azure OpenAI) | |
 
@@ -26,6 +26,7 @@ cp .env.example .env            # then put your Anthropic API key in .env
 .venv/bin/python -m agent.cli search "how does a new user become boss"
 .venv/bin/python -m agent.cli ask "how does a new user become boss"
 .venv/bin/python -m agent.cli ask "where are Lambda zips stored?" -k 5 --show-context
+.venv/bin/python -m agent.cli agent "how does a new user become boss?"   # step 3, with a tool trace
 ```
 
 ### Example
@@ -54,6 +55,32 @@ setup), because the handler ranked 13th, so Claude could only say the deciding c
 Adding the next chunk of each hit's file brought the handler in at the same cost. Step 4 turns
 checks like this into a measured eval.
 
+### Agent example (step 3)
+
+```
+$ python -m agent.cli agent "how does a new user become boss?"
+Steps:
+  📖 read_file("eMenu-backend/lambdas/emenu_post_confirmation/index.mjs", 1, 120)  → lines 1-120 of 181
+  📖 read_file("eMenu-backend/lambdas/emenu_post_confirmation/index.mjs", 120, 181)  → lines 120-181 of 181
+  🔤 grep("WEB_CLIENT_ID_PARAM|web_client_id")  → 10 matches
+  📖 read_file("eMenu-backend/infra/main/ssm.tf", 18, 40)  → lines 18-33 of 33
+
+A new user becomes a boss only by signing up through the admin website's Cognito app client. ...
+it calls `AdminAddUserToGroupCommand` to put the user in the Cognito `boss` group and changes the
+role to `"boss"` [1]. ... If that lookup fails, the Lambda assigns no role at all [4]. ...
+
+Sources:
+  [1] eMenu-backend/lambdas/emenu_post_confirmation/index.mjs:79-110  ✓
+  [3] eMenu-backend/infra/main/ssm.tf:20-33  ✓
+  ...
+
+4 tool calls, 4 API calls, 17,112 input (10,862 from cache) + 1,147 output tokens, about US$0.056
+```
+
+Unlike step 2, the agent followed the trail by itself: it read the whole handler, then grepped
+for the SSM parameter to find where Terraform writes it. It also found the failure path (no
+role if the lookup fails), which step 2's fixed chunks did not include.
+
 ## How it works
 
 ```
@@ -76,3 +103,27 @@ question ─▶ BM25 retrieval ─▶ top-k chunks ─▶ Claude (one document p
   $4 / $20 per million tokens). A question with 8 chunks costs a few cents.
 - **Refusals**: server-side fallbacks are on (`fallbacks="default"`), so if the model declines on a
   safety policy the API retries on another model; a final refusal is reported, not hidden.
+
+### Step 3: the agent
+
+```
+question ─▶ Claude ─▶ tool call? ─ yes ─▶ run it locally, send the result back ─┐
+              ▲                    no ─▶ answer ─▶ citation check              │
+              └─────────────────────────────────────────────────────────────────┘
+```
+
+- **Tools** (`agent/tools.py`): `search_code` (BM25 from step 1, previews only), `read_file`
+  (numbered lines, at most 200 per call) and `grep` (regex, exact names). All three are
+  read-only and see only the indexed files, so `.env` and anything outside the repos can't be
+  read. Tool definitions use `strict: true`, so inputs always match the schema.
+- **The loop** (`agent/agent.py`): written by hand on the Messages API, no framework. Each
+  turn appends Claude's full reply and the tool results; earlier turns are never edited.
+  Several tool calls in one turn are all answered in one message.
+- **Limits**: at most 12 tool calls and US$0.50 per question (`--max-tools`, `--max-cost`).
+  When a limit is hit, further calls get an error result asking Claude to answer with what it
+  has, so it ends with an answer instead of being cut off.
+- **Prompt caching**: every turn resends the whole conversation, so the repeated part is
+  cached and billed at a fraction of the input price.
+- **Citation check**: here Claude writes `[repo/path:a-b]` itself, so each citation is checked:
+  the file and lines must exist (else ✗), and the agent must have seen those lines in a tool
+  result (else ⚠). Step 4 will count these across the eval questions.
