@@ -9,7 +9,7 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 
 # File types worth searching. Lock files and tests are skipped below.
-EXTENSIONS = {".js", ".mjs", ".jsx", ".ts", ".tsx", ".tf", ".graphql", ".md", ".yml", ".yaml", ".hcl", ".sh"}
+EXTENSIONS = {".js", ".mjs", ".jsx", ".ts", ".tsx", ".tf", ".graphql", ".md", ".yml", ".yaml", ".hcl", ".sh", ".vtl"}
 SKIP_NAMES = {"package-lock.json", ".terraform.lock.hcl"}
 SKIP_PARTS = {"__tests__", "e2e", "test-results", "playwright-report"}
 MAX_FILE_BYTES = 100_000
