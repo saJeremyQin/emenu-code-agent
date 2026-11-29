@@ -29,7 +29,7 @@ cp .env.example .env            # then put your Anthropic API key in .env
 .venv/bin/python -m agent.cli agent "how does a new user become boss?"   # step 3, with a tool trace
 ```
 
-### Example
+### Example (step 2, `ask`)
 
 ```
 $ python -m agent.cli ask "how does a new user become boss"
@@ -81,6 +81,21 @@ Unlike step 2, the agent followed the trail by itself: it read the whole handler
 for the SSM parameter to find where Terraform writes it. It also found the failure path (no
 role if the lookup fails), which step 2's fixed chunks did not include.
 
+A harder question crosses both repos: `agent "what happens when a waiter pays an order, from the
+app to MongoDB?"` traces MenuScreen → `usePayOrder` hook → AppSync schema and VTL template →
+Lambda handler → `payOrder` resolver → `order.save()`, with 12 citations, in 10-12 tool calls for
+about US$0.10. Its first run showed a gap in the index: the AppSync `.vtl` templates were not
+indexed, so the agent could not open one and said so instead of guessing. Adding `.vtl` to the
+indexed file types fixed it.
+
+### `ask` or `agent`?
+
+| | `ask` (step 2) | `agent` (step 3) |
+|---|---|---|
+| Best for | questions answered by one or two places in the code | flows that cross files or repos |
+| Cost and time | ~US$0.05, one API call | ~US$0.05-0.12, one API call per step |
+| Citations | from the API, always exact | written by Claude, then checked (✓ ⚠ ✗) |
+
 ## How it works
 
 ```
@@ -100,7 +115,7 @@ question ─▶ BM25 retrieval ─▶ top-k chunks ─▶ Claude (one document p
   code converts those positions back to file line numbers, so every `[n]` points at real code;
   line numbers are never typed by the model.
 - **Cost**: each answer prints its input and output tokens and the cost in US$ (Opus 5.5 at
-  $4 / $20 per million tokens). A question with 8 chunks costs a few cents.
+  $4 / $20 per million tokens). An `ask` costs about US$0.05.
 - **Refusals**: server-side fallbacks are on (`fallbacks="default"`), so if the model declines on a
   safety policy the API retries on another model; a final refusal is reported, not hidden.
 
