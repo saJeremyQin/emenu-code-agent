@@ -33,12 +33,13 @@ included.
 | 1 | Chunk the repos, keyword search (BM25, plain Python) | done |
 | 2 | RAG: send the top chunks + question to Claude, answer with file and line citations | done |
 | 3 | Agent: the LLM calls tools (`search_code`, `read_file`, `grep`) in a loop | done |
-| 4 | Evals: 20-30 questions with expected facts and sources; score retrieval, correctness, faithfulness, cost | |
-| 5 | Experiments measured by the evals: embeddings vs BM25, chunking, prompts, models (incl. Azure OpenAI) | |
+| 4 | MCP server: the same tools for Claude Code and any other MCP client | done |
+| 5 | Evals: 20-30 questions with expected facts and sources; score retrieval, correctness, faithfulness, cost | |
+| 6 | Experiments measured by the evals: embeddings vs BM25, chunking, prompts, models (incl. Azure OpenAI) | |
 
 ## Run
 
-Python 3.10+.
+Python 3.11+ (the MCP SDK needs it).
 
 ```bash
 python3 -m venv .venv
@@ -75,7 +76,7 @@ Sources:
 
 The first version sent the top 8 chunks. It found only the top of `index.mjs` (imports and
 setup), because the handler ranked 13th, so Claude could only say the deciding code was missing.
-Adding the next chunk of each hit's file brought the handler in at the same cost. Step 4 turns
+Adding the next chunk of each hit's file brought the handler in at the same cost. Step 5 turns
 checks like this into a measured eval.
 
 ### Agent example (step 3)
@@ -118,6 +119,28 @@ indexed file types fixed it.
 | Best for | questions answered by one or two places in the code | flows that cross files or repos |
 | Cost and time | ~US$0.05, one API call | ~US$0.05-0.12, one API call per step |
 | Citations | from the API, always exact | written by Claude, then checked (✓ ⚠ ✗) |
+
+## Use the tools from Claude Code (MCP, step 4)
+
+`agent/mcp_server.py` serves the same three tools over the Model Context Protocol, so Claude
+Code (or Claude Desktop, Cursor, VS Code) can search the eMenu code with them while you work in
+any repo. The client starts the server itself over stdio; register it once:
+
+```bash
+A=~/emenu/emenu-code-agent
+claude mcp add --scope user emenu-code -e PYTHONPATH=$A -- $A/.venv/bin/python -m agent.mcp_server
+claude mcp list                     # emenu-code ... ✓ Connected
+```
+
+Then ask Claude Code something like "use emenu-code to find where the waiter app sends an order
+to the kitchen". It calls `search_code`, `read_file` and `grep` and cites `repo/path:lines`.
+Re-run `python -m agent.cli index` after the repos change, so the tools see new files.
+
+To try the tools by hand, the MCP Inspector opens a small web page for calling them:
+
+```bash
+npx @modelcontextprotocol/inspector $A/.venv/bin/python -m agent.mcp_server
+```
 
 ## How it works
 
@@ -164,4 +187,19 @@ question ─▶ Claude ─▶ tool call? ─ yes ─▶ run it locally, send the
   cached and billed at a fraction of the input price.
 - **Citation check**: here Claude writes `[repo/path:a-b]` itself, so each citation is checked:
   the file and lines must exist (else ✗), and the agent must have seen those lines in a tool
-  result (else ⚠). Step 4 will count these across the eval questions.
+  result (else ⚠). Step 5 will count these across the eval questions.
+
+### Step 4: the MCP server
+
+- **Same tools, new caller** (`agent/mcp_server.py`): each MCP tool calls the step 3
+  `CodeTools`, with the same descriptions, so the agent loop and MCP clients see one wording and
+  one set of rules (read-only, indexed files only, 200 lines per read, 40 grep matches).
+- **Who decides**: in step 3 the loop in `agent.py` sends the tools to Claude and runs its calls;
+  over MCP the client's own model decides, and the server only answers `tools/list` and
+  `tools/call`.
+- **Errors the model can fix** (unknown path, bad regex, missing argument) come back as error
+  results with the reason, so the model can try again; they never crash the server.
+- **Read-only hints**: every tool is marked `readOnlyHint` and `idempotentHint`, so clients can
+  allow it without asking each time.
+- **stdio**: the server speaks MCP on stdin/stdout and logs to stderr, so nothing may print to
+  stdout. Built with the official Python SDK (`mcp` 2.x, `MCPServer`).
