@@ -1,7 +1,30 @@
 # eMenu code agent
 
-A Q&A agent over the eMenu codebase (backend, admin site, waiter app): ask a question, get an
-answer that cites the files and lines it came from, and measure answer quality with evals.
+A Q&A agent over the eMenu codebase: ask a question, get an answer that cites the files and
+lines it came from, and measure answer quality with evals.
+
+## What it searches
+
+The four eMenu repos, which must sit next to this one in the same parent folder:
+
+| Folder | What it is |
+|---|---|
+| `eMenu-backend` | AWS AppSync GraphQL API, Lambda resolvers (Node.js), Cognito, MongoDB models, Terraform |
+| `eMenu-admin` | React admin site for restaurant owners (menu, tables, waiters, settings) |
+| `emenu-app` | React Native waiter app (tables, orders, bills, printing) |
+| `emenu-web` | Next.js landing site at emenu.au, with its S3 + CloudFront Terraform |
+
+```
+emenu/
+├── eMenu-backend/
+├── eMenu-admin/
+├── emenu-app/
+├── emenu-web/
+└── emenu-code-agent/   ← this repo
+```
+
+Only git-tracked files are read, so `node_modules`, build output and `.env` files are never
+included.
 
 ## Steps
 
@@ -81,7 +104,7 @@ Unlike step 2, the agent followed the trail by itself: it read the whole handler
 for the SSM parameter to find where Terraform writes it. It also found the failure path (no
 role if the lookup fails), which step 2's fixed chunks did not include.
 
-A harder question crosses both repos: `agent "what happens when a waiter pays an order, from the
+A harder question crosses two repos, the app and the backend: `agent "what happens when a waiter pays an order, from the
 app to MongoDB?"` traces MenuScreen → `usePayOrder` hook → AppSync schema and VTL template →
 Lambda handler → `payOrder` resolver → `order.save()`, with 12 citations, in 10-12 tool calls for
 about US$0.10. Its first run showed a gap in the index: the AppSync `.vtl` templates were not

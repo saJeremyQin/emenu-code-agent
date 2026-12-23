@@ -31,7 +31,8 @@ PRICE_CACHE_READ_PER_MTOK = 0.20
 
 SYSTEM = """You answer questions about the eMenu codebase: a restaurant ordering SaaS with an AWS \
 serverless backend (AppSync GraphQL, Lambda, Cognito, MongoDB, Terraform) in eMenu-backend, a React \
-admin site in eMenu-admin and a React Native waiter app in eMenuApp.
+admin site in eMenu-admin, a React Native waiter app in emenu-app and a Next.js landing site (with \
+its S3 + CloudFront Terraform) in emenu-web.
 
 You have read-only tools to search and read the code. Work like a careful engineer: find where the \
 topic lives with search_code or grep, then read_file the code that does the work before you answer. \

@@ -15,11 +15,16 @@ from pathlib import Path
 from .chunking import chunk_repos
 
 ROOT = Path(__file__).resolve().parent.parent          # emenu-code-agent/
-REPOS = [ROOT.parent / name for name in ("eMenu-backend", "eMenu-admin", "eMenuApp")]
+REPO_NAMES = ("eMenu-backend", "eMenu-admin", "emenu-app", "emenu-web")
+REPOS = [ROOT.parent / name for name in REPO_NAMES]
 CHUNKS_FILE = ROOT / "data" / "chunks.json"
 
 
 def cmd_index(_args):
+    missing = [r.name for r in REPOS if not r.is_dir()]
+    for name in missing:
+        # A renamed or missing repo would otherwise drop out of the index without a word
+        print(f"Warning: repo folder not found, skipped: {ROOT.parent / name}", file=sys.stderr)
     chunks = chunk_repos([r for r in REPOS if r.is_dir()])
     CHUNKS_FILE.parent.mkdir(exist_ok=True)
     CHUNKS_FILE.write_text(json.dumps([c.to_dict() for c in chunks], indent=1))

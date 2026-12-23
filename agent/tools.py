@@ -1,7 +1,7 @@
 """Step 3: the read-only tools the agent can call.
 
 Every tool works only on the files in the index (git-tracked, filtered in chunking.py),
-so the agent can never read .env, node_modules or anything outside the three repos.
+so the agent can never read .env, node_modules or anything outside the indexed repos.
 Each tool returns plain text, and records which file lines it showed, so a citation can
 later be checked against what the agent really saw.
 """
@@ -78,7 +78,7 @@ class ToolError(Exception):
 class CodeTools:
     def __init__(self, chunks: list[dict], repos_dir: Path):
         self.chunks = chunks
-        self.repos_dir = repos_dir                    # folder that holds the three repos
+        self.repos_dir = repos_dir                    # folder that holds the indexed repos
         self.files = sorted({f"{c['repo']}/{c['path']}" for c in chunks})
         self._file_set = set(self.files)
         self._lines: dict[str, list[str]] = {}
