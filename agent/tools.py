@@ -37,7 +37,7 @@ TOOL_SPECS = [
         "name": "read_file",
         "description": (
             "Read numbered lines of one file. path is repo/path, e.g. "
-            "eMenu-backend/lambdas/emenu_post_confirmation/index.mjs. "
+            "emenu-backend/lambdas/emenu_post_confirmation/index.mjs. "
             f"At most {READ_MAX_LINES} lines per call; the result says how long the file is."
         ),
         "input_schema": {

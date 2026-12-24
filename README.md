@@ -9,15 +9,15 @@ The four eMenu repos, which must sit next to this one in the same parent folder:
 
 | Folder | What it is |
 |---|---|
-| `eMenu-backend` | AWS AppSync GraphQL API, Lambda resolvers (Node.js), Cognito, MongoDB models, Terraform |
-| `eMenu-admin` | React admin site for restaurant owners (menu, tables, waiters, settings) |
+| `emenu-backend` | AWS AppSync GraphQL API, Lambda resolvers (Node.js), Cognito, MongoDB models, Terraform |
+| `emenu-admin` | React admin site for restaurant owners (menu, tables, waiters, settings) |
 | `emenu-app` | React Native waiter app (tables, orders, bills, printing) |
 | `emenu-web` | Next.js landing site at emenu.au, with its S3 + CloudFront Terraform |
 
 ```
 emenu/
-├── eMenu-backend/
-├── eMenu-admin/
+├── emenu-backend/
+├── emenu-admin/
 ├── emenu-app/
 ├── emenu-web/
 └── emenu-code-agent/   ← this repo
@@ -68,10 +68,10 @@ The target client ID is not hardcoded: Terraform writes it to the SSM parameter
 /emenu/${var.environment}/web_client_id[4]. ...
 
 Sources:
-  [1] eMenu-backend/lambdas/emenu_post_confirmation/index.mjs:72-86
-  [2] eMenu-backend/lambdas/emenu_post_confirmation/index.mjs:90-92
-  [3] eMenu-backend/lambdas/emenu_post_confirmation/index.mjs:92-105
-  [4] eMenu-backend/infra/main/ssm.tf:24-33
+  [1] emenu-backend/lambdas/emenu_post_confirmation/index.mjs:72-86
+  [2] emenu-backend/lambdas/emenu_post_confirmation/index.mjs:90-92
+  [3] emenu-backend/lambdas/emenu_post_confirmation/index.mjs:92-105
+  [4] emenu-backend/infra/main/ssm.tf:24-33
 ```
 
 The first version sent the top 8 chunks. It found only the top of `index.mjs` (imports and
@@ -84,18 +84,18 @@ checks like this into a measured eval.
 ```
 $ python -m agent.cli agent "how does a new user become boss?"
 Steps:
-  📖 read_file("eMenu-backend/lambdas/emenu_post_confirmation/index.mjs", 1, 120)  → lines 1-120 of 181
-  📖 read_file("eMenu-backend/lambdas/emenu_post_confirmation/index.mjs", 120, 181)  → lines 120-181 of 181
+  📖 read_file("emenu-backend/lambdas/emenu_post_confirmation/index.mjs", 1, 120)  → lines 1-120 of 181
+  📖 read_file("emenu-backend/lambdas/emenu_post_confirmation/index.mjs", 120, 181)  → lines 120-181 of 181
   🔤 grep("WEB_CLIENT_ID_PARAM|web_client_id")  → 10 matches
-  📖 read_file("eMenu-backend/infra/main/ssm.tf", 18, 40)  → lines 18-33 of 33
+  📖 read_file("emenu-backend/infra/main/ssm.tf", 18, 40)  → lines 18-33 of 33
 
 A new user becomes a boss only by signing up through the admin website's Cognito app client. ...
 it calls `AdminAddUserToGroupCommand` to put the user in the Cognito `boss` group and changes the
 role to `"boss"` [1]. ... If that lookup fails, the Lambda assigns no role at all [4]. ...
 
 Sources:
-  [1] eMenu-backend/lambdas/emenu_post_confirmation/index.mjs:79-110  ✓
-  [3] eMenu-backend/infra/main/ssm.tf:20-33  ✓
+  [1] emenu-backend/lambdas/emenu_post_confirmation/index.mjs:79-110  ✓
+  [3] emenu-backend/infra/main/ssm.tf:20-33  ✓
   ...
 
 4 tool calls, 4 API calls, 17,112 input (10,862 from cache) + 1,147 output tokens, about US$0.056

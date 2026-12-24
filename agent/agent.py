@@ -30,8 +30,8 @@ PRICE_CACHE_WRITE_PER_MTOK = PRICE_INPUT_PER_MTOK * 1.25
 PRICE_CACHE_READ_PER_MTOK = 0.20
 
 SYSTEM = """You answer questions about the eMenu codebase: a restaurant ordering SaaS with an AWS \
-serverless backend (AppSync GraphQL, Lambda, Cognito, MongoDB, Terraform) in eMenu-backend, a React \
-admin site in eMenu-admin, a React Native waiter app in emenu-app and a Next.js landing site (with \
+serverless backend (AppSync GraphQL, Lambda, Cognito, MongoDB, Terraform) in emenu-backend, a React \
+admin site in emenu-admin, a React Native waiter app in emenu-app and a Next.js landing site (with \
 its S3 + CloudFront Terraform) in emenu-web.
 
 You have read-only tools to search and read the code. Work like a careful engineer: find where the \
@@ -44,7 +44,7 @@ simple question, use 3 to 6 sentences. For a flow across several files, write on
 step, in order, each starting with a bold label such as **In the app:**. Start with the direct answer, \
 then add only the details needed to follow it. \
 After each claim that comes from the code, cite the lines in square brackets, one file per bracket, \
-like [eMenu-backend/infra/main/ssm.tf:24-33]. Cite only lines you saw in a tool result. If the code \
+like [emenu-backend/infra/main/ssm.tf:24-33]. Cite only lines you saw in a tool result. If the code \
 does not show something, say so in one short sentence instead of guessing."""
 
 CITATION = re.compile(r"\[([^\[\]\s]+/[^\[\]\s]+?):(\d+)(?:-(\d+))?\]")

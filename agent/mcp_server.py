@@ -21,7 +21,7 @@ from .cli import REPO_NAMES, ROOT, load_chunks
 from .tools import READ_MAX_LINES, TOOL_SPECS, CodeTools, ToolError
 
 INSTRUCTIONS = f"""Read-only search over the eMenu codebase, a restaurant ordering SaaS: \
-{", ".join(REPO_NAMES)}. Paths are repo/path, e.g. eMenu-backend/infra/main/ssm.tf. Start with \
+{", ".join(REPO_NAMES)}. Paths are repo/path, e.g. emenu-backend/infra/main/ssm.tf. Start with \
 search_code (or grep for an exact name), then read_file the lines that matter before answering, \
 and cite what you read as [repo/path:first-last]."""
 

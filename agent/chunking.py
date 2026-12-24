@@ -22,7 +22,7 @@ OVERLAP_LINES = 15
 
 @dataclass
 class Chunk:
-    id: str        # "eMenu-backend/infra/main/ssm.tf:1-60"
+    id: str        # "emenu-backend/infra/main/ssm.tf:1-60"
     repo: str
     path: str      # path inside the repo
     start: int     # first line, 1-based
