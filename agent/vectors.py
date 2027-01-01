@@ -206,12 +206,18 @@ class VectorSearch:
 
     def search(self, query: str, k: int = 5) -> list[tuple[str, float]]:
         """Top k (chunk id, cosine similarity) pairs, most similar first."""
+        import psycopg
+
         result = _embed(self.vo, [query], "query")
         self.tokens += result.total_tokens
         vector = np.array(result.embeddings[0], dtype=np.float32)
-        rows = self.conn.execute(
-            "SELECT id, 1 - (embedding <=> %s) AS similarity FROM chunks "
-            "ORDER BY embedding <=> %s LIMIT %s",
-            (vector, vector, k),
-        ).fetchall()
+        try:
+            rows = self.conn.execute(
+                "SELECT id, 1 - (embedding <=> %s) AS similarity FROM chunks "
+                "ORDER BY embedding <=> %s LIMIT %s",
+                (vector, vector, k),
+            ).fetchall()
+        except psycopg.Error as e:
+            # e.g. Postgres restarted under a long-running server: the caller can reconnect
+            raise VectorStoreError(f"Postgres query failed ({type(e).__name__}). Is it running? docker compose up -d") from e
         return [(chunk_id, float(similarity)) for chunk_id, similarity in rows]

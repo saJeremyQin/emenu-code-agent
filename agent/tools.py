@@ -10,6 +10,8 @@ changes on disk, the index is reloaded when chunks.json is rebuilt, files delete
 indexing are reported instead of breaking grep, and grep has a time limit.
 """
 
+import os
+import sys
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -25,6 +27,13 @@ GREP_MAX_MATCHES = 40
 GREP_TIME_LIMIT_S = 2.0  # for the whole grep, across all files
 GREP_MAX_PATTERN = 500   # characters
 SEARCH_RESULTS = 8
+# search_code ranking: bm25 = keywords, vector = embeddings, hybrid = both fused by rank.
+# Set EMENU_SEARCH_MODE to compare them (step 5 evals); hybrid is the default.
+SEARCH_MODES = ("bm25", "vector", "hybrid")
+DEFAULT_SEARCH_MODE = "hybrid"
+# After the vector search fails (Postgres down, Voyage unreachable), use keywords only for this
+# long before trying again, so each search doesn't wait for a connection timeout
+VECTOR_RETRY_S = 60
 REINDEX_HINT = "Run: python -m agent.cli index"
 
 # Tool definitions sent to Claude. strict=True: the API guarantees the inputs match the schema.
@@ -32,9 +41,11 @@ TOOL_SPECS = [
     {
         "name": "search_code",
         "description": (
-            "Keyword search (BM25) over the eMenu code, in 60-line chunks. Returns the best "
-            f"{SEARCH_RESULTS} chunks as repo/path:first-last with their first lines. Use it to find "
-            "where a topic lives; then read_file the lines that matter. Previews are not enough to answer from."
+            "Search the eMenu code by meaning and keywords, in 60-line chunks. Describe what you "
+            "want in plain words (\"check that a free restaurant can't add tables\") or include "
+            f"names you know. Returns the best {SEARCH_RESULTS} chunks as repo/path:first-last with "
+            "their first lines. Use it to find where a topic lives; then read_file the lines that "
+            "matter. Previews are not enough to answer from."
         ),
         "input_schema": {
             "type": "object",
@@ -86,11 +97,34 @@ class ToolError(Exception):
     """A problem the model can fix (bad path, bad regex). Sent back as an error result."""
 
 
+def search_mode_from_env() -> str:
+    mode = os.environ.get("EMENU_SEARCH_MODE", DEFAULT_SEARCH_MODE).strip().lower()
+    if mode not in SEARCH_MODES:
+        print(f"EMENU_SEARCH_MODE={mode!r} is not one of {', '.join(SEARCH_MODES)}; "
+              f"using {DEFAULT_SEARCH_MODE}", file=sys.stderr)  # stderr: stdout may carry MCP
+        return DEFAULT_SEARCH_MODE
+    return mode
+
+
+def _connect_vector_search():
+    from .vectors import VectorSearch
+
+    return VectorSearch()
+
+
 class CodeTools:
-    def __init__(self, chunks: list[dict], repos_dir: Path, chunks_file: Path | None = None):
+    def __init__(self, chunks: list[dict], repos_dir: Path, chunks_file: Path | None = None,
+                 search_mode: str | None = None, vector_factory=None):
         """chunks_file: where chunks came from. If given, the chunks are reloaded whenever the
-        file changes (a re-index), so a long-running server needs no restart."""
+        file changes (a re-index), so a long-running server needs no restart.
+        search_mode: bm25, vector or hybrid (default: EMENU_SEARCH_MODE, else hybrid).
+        vector_factory: makes the VectorSearch; tests pass a fake."""
         self.repos_dir = repos_dir                    # folder that holds the indexed repos
+        self.search_mode = search_mode or search_mode_from_env()
+        self._vector_factory = vector_factory or _connect_vector_search
+        self._vector = None                           # VectorSearch, connected on first use
+        self._vector_failed_at: float | None = None
+        self.fallback_reason: str | None = None       # why the last search used keywords only
         self.chunks_file = chunks_file
         self._chunks_stamp = _stamp(chunks_file) if chunks_file else None
         # file -> ((mtime_ns, size), lines): re-read when the file's stamp changes
@@ -156,14 +190,64 @@ class CodeTools:
 
     # --- tools ---------------------------------------------------------------
 
-    def search_code(self, query: str) -> str:
+    def _bm25(self) -> BM25:
         if self._index is None:
             self._index = BM25([f"{c['path']}\n{c['text']}" for c in self.chunks])
-        hits = self._index.search(query, k=SEARCH_RESULTS)
-        if not hits:
-            return "No chunks matched. Try other words, or grep for an exact name."
+        return self._index
+
+    def _vector_search(self):
+        """The VectorSearch, or None while it's unavailable (retried every VECTOR_RETRY_S)."""
+        from .vectors import VectorStoreError
+
+        if self._vector is not None:
+            return self._vector
+        if self._vector_failed_at and time.monotonic() - self._vector_failed_at < VECTOR_RETRY_S:
+            return None
+        try:
+            self._vector = self._vector_factory()
+            self._vector_failed_at = None
+        except VectorStoreError as e:
+            self._vector_unavailable(e)
+        return self._vector
+
+    def _vector_unavailable(self, error: Exception) -> None:
+        conn = getattr(self._vector, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()  # a broken connection: reconnect fresh on the next try
+            except Exception:
+                pass
+        self._vector = None
+        self._vector_failed_at = time.monotonic()
+        self.fallback_reason = str(error).splitlines()[0]
+
+    def ranked(self, query: str, k: int = SEARCH_RESULTS) -> list[int]:
+        """Chunk positions for the query, best first, in the configured mode. Falls back to BM25
+        (and sets fallback_reason) if the vector search can't be used."""
+        from .hybrid import HybridSearch
+        from .vectors import VectorStoreError
+
+        self.fallback_reason = None
+        if self.search_mode != "bm25":
+            vector = self._vector_search()
+            if vector is not None:
+                try:
+                    if self.search_mode == "hybrid":
+                        return [h.index for h in HybridSearch(self.chunks, vector, self._bm25()).search(query, k)]
+                    position = {c["id"]: i for i, c in enumerate(self.chunks)}
+                    return [position[cid] for cid, _ in vector.search(query, k) if cid in position]
+                except VectorStoreError as e:
+                    self._vector_unavailable(e)
+        return [i for i, _score in self._bm25().search(query, k=k)]
+
+    def search_code(self, query: str) -> str:
+        hits = self.ranked(query)
         out = []
-        for rank, (i, _score) in enumerate(hits, 1):
+        if self.fallback_reason:
+            out.append(f"(Keyword search only; search by meaning is unavailable: {self.fallback_reason})")
+        if not hits:
+            out.append("No chunks matched. Try other words, or grep for an exact name.")
+        for rank, i in enumerate(hits, 1):
             chunk = self.chunks[i]
             preview = [l.strip() for l in chunk["text"].splitlines() if l.strip()][:2]
             out.append(f"{rank}. {chunk['id']}\n   " + "\n   ".join(p[:120] for p in preview))

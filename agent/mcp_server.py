@@ -8,6 +8,10 @@ call them, instead of the loop in agent.py. Run `python -m agent.cli index` firs
 are read fresh on every call; after adding or deleting files run index again, and the server
 picks up the new index on its next call, without a restart.
 
+search_code ranks by meaning and keywords (hybrid, step 6) when Postgres is running and
+VOYAGE_API_KEY is set in .env; otherwise it says so in its result and uses keywords (BM25).
+Set EMENU_SEARCH_MODE=bm25, vector or hybrid to choose.
+
 stdout carries the MCP messages, so nothing in this process may print to it.
 """
 
@@ -18,7 +22,7 @@ from mcp.server.mcpserver.exceptions import ToolError as MCPToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from .cli import CHUNKS_FILE, REPO_NAMES, ROOT, load_chunks
+from .cli import CHUNKS_FILE, REPO_NAMES, ROOT, load_chunks, load_env
 from .tools import READ_MAX_LINES, TOOL_SPECS, CodeTools, ToolError
 
 INSTRUCTIONS = f"""Read-only search over the eMenu codebase, a restaurant ordering SaaS: \
@@ -32,6 +36,7 @@ DESCRIPTIONS = {spec["name"]: spec["description"] for spec in TOOL_SPECS}
 READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 
 server = MCPServer("emenu-code", instructions=INSTRUCTIONS)
+load_env()  # POSTGRES_PASSWORD and VOYAGE_API_KEY, for search by meaning
 # chunks_file: a re-index (python -m agent.cli index) is picked up without restarting the server
 tools = CodeTools(load_chunks(), repos_dir=ROOT.parent, chunks_file=CHUNKS_FILE)
 
