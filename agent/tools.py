@@ -4,17 +4,28 @@ Every tool works only on the files in the index (git-tracked, filtered in chunki
 so the agent can never read .env, node_modules or anything outside the indexed repos.
 Each tool returns plain text, and records which file lines it showed, so a citation can
 later be checked against what the agent really saw.
+
+The tools stay correct in a long-running process (the MCP server): a file is re-read when it
+changes on disk, the index is reloaded when chunks.json is rebuilt, files deleted since
+indexing are reported instead of breaking grep, and grep has a time limit.
 """
 
-import re
+import time
 from collections import defaultdict
 from pathlib import Path
+
+# The regex package instead of re: same syntax, but a search can be given a timeout, so a
+# pattern like (a+)+$ can't hang the process with catastrophic backtracking
+import regex
 
 from .bm25 import BM25
 
 READ_MAX_LINES = 200     # longest slice read_file returns in one call
 GREP_MAX_MATCHES = 40
+GREP_TIME_LIMIT_S = 2.0  # for the whole grep, across all files
+GREP_MAX_PATTERN = 500   # characters
 SEARCH_RESULTS = 8
+REINDEX_HINT = "Run: python -m agent.cli index"
 
 # Tool definitions sent to Claude. strict=True: the API guarantees the inputs match the schema.
 TOOL_SPECS = [
@@ -76,25 +87,62 @@ class ToolError(Exception):
 
 
 class CodeTools:
-    def __init__(self, chunks: list[dict], repos_dir: Path):
-        self.chunks = chunks
+    def __init__(self, chunks: list[dict], repos_dir: Path, chunks_file: Path | None = None):
+        """chunks_file: where chunks came from. If given, the chunks are reloaded whenever the
+        file changes (a re-index), so a long-running server needs no restart."""
         self.repos_dir = repos_dir                    # folder that holds the indexed repos
-        self.files = sorted({f"{c['repo']}/{c['path']}" for c in chunks})
-        self._file_set = set(self.files)
-        self._lines: dict[str, list[str]] = {}
-        self._index: BM25 | None = None
+        self.chunks_file = chunks_file
+        self._chunks_stamp = _stamp(chunks_file) if chunks_file else None
+        # file -> ((mtime_ns, size), lines): re-read when the file's stamp changes
+        self._lines: dict[str, tuple[tuple[int, int], list[str]]] = {}
         self.seen: dict[str, set[int]] = defaultdict(set)  # file -> line numbers shown to the model
+        self._set_chunks(chunks)
 
     # --- helpers -------------------------------------------------------------
 
+    def _set_chunks(self, chunks: list[dict]) -> None:
+        self.chunks = chunks
+        self.files = sorted({f"{c['repo']}/{c['path']}" for c in chunks})
+        self._file_set = set(self.files)
+        self._index: BM25 | None = None               # rebuilt on the next search
+
+    def refresh(self) -> None:
+        """Reload the chunks if chunks.json was rebuilt since they were loaded."""
+        if not self.chunks_file:
+            return
+        stamp = _stamp(self.chunks_file)
+        if stamp is None or stamp == self._chunks_stamp:
+            return
+        import json
+
+        try:
+            chunks = json.loads(self.chunks_file.read_text())
+        except (OSError, ValueError):
+            return  # mid-write or unreadable: keep the current index, try again next call
+        self._chunks_stamp = stamp
+        self._set_chunks(chunks)
+
     def lines(self, path: str) -> list[str]:
-        if path not in self._lines:
-            text = (self.repos_dir / path).read_text(encoding="utf-8", errors="replace")
-            self._lines[path] = text.splitlines()
-        return self._lines[path]
+        """The file's current lines. Raises ToolError if it was deleted since indexing."""
+        full = self.repos_dir / path
+        stamp = _stamp(full)
+        cached = self._lines.get(path)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        try:
+            if stamp is None:
+                raise FileNotFoundError(path)
+            text = full.read_text(encoding="utf-8", errors="replace")
+        except (FileNotFoundError, NotADirectoryError):
+            self._lines.pop(path, None)
+            raise ToolError(f"{path} no longer exists; it was deleted or moved since indexing. {REINDEX_HINT}")
+        if cached:
+            self.seen.pop(path, None)  # lines seen were of the old version
+        self._lines[path] = (stamp, text.splitlines())
+        return self._lines[path][1]
 
     def resolve(self, path: str) -> str:
-        """Accept repo/path exactly, or a unique path suffix like 'post_confirmation/index.mjs'."""
+        """Accept repo/path exactly, or a unique path suffix like 'emenu_post_confirmation/index.mjs'."""
         path = path.strip().removeprefix("./")
         if path in self._file_set:
             return path
@@ -103,7 +151,8 @@ class CodeTools:
             return matches[0]
         if matches:
             raise ToolError(f"'{path}' matches several files: " + ", ".join(matches[:10]))
-        raise ToolError(f"No indexed file '{path}'. Use search_code or grep to find the right path.")
+        raise ToolError(f"No indexed file '{path}'. Use search_code or grep to find the right path. "
+                        f"(Files added since the last index appear after a re-index: {REINDEX_HINT})")
 
     # --- tools ---------------------------------------------------------------
 
@@ -134,27 +183,47 @@ class CodeTools:
         return f"{path} lines {start}-{end} of {total}{note}\n{body}"
 
     def grep(self, pattern: str) -> str:
+        if len(pattern) > GREP_MAX_PATTERN:
+            raise ToolError(f"Pattern is longer than {GREP_MAX_PATTERN} characters; use a shorter one.")
         try:
-            regex = re.compile(pattern)
-        except re.error as e:
+            compiled = regex.compile(pattern)
+        except regex.error as e:
             raise ToolError(f"Invalid regular expression: {e}")
-        matches = []
+        deadline = time.monotonic() + GREP_TIME_LIMIT_S
+        matches, missing = [], []
         for path in self.files:
-            for n, line in enumerate(self.lines(path), 1):
-                if regex.search(line):
+            try:
+                lines = self.lines(path)
+            except ToolError:
+                missing.append(path)  # deleted since indexing: skip it, report it below
+                continue
+            for n, line in enumerate(lines, 1):
+                remaining = deadline - time.monotonic()
+                try:
+                    if remaining <= 0:
+                        raise TimeoutError
+                    found = compiled.search(line, timeout=remaining)
+                except TimeoutError:
+                    raise ToolError(
+                        f"grep stopped after {GREP_TIME_LIMIT_S:g} s. The pattern is too slow, often "
+                        "because of nested repeats like (a+)+ that backtrack; use a simpler pattern."
+                    ) from None
+                if found:
                     matches.append((path, n, line.strip()))
-        if not matches:
-            return f"No matches for {pattern!r}."
         shown = matches[:GREP_MAX_MATCHES]
         for path, n, _ in shown:
             self.seen[path].add(n)
-        out = [f"{path}:{n}: {text[:200]}" for path, n, text in shown]
+        out = [f"{path}:{n}: {text[:200]}" for path, n, text in shown] or [f"No matches for {pattern!r}."]
         if len(matches) > len(shown):
             out.append(f"... {len(matches) - len(shown)} more matches not shown; use a narrower pattern.")
+        if missing:
+            out.append(f"({len(missing)} indexed file(s) no longer exist and were skipped, e.g. {missing[0]}. "
+                       f"{REINDEX_HINT})")
         return "\n".join(out)
 
     def run(self, name: str, args: dict) -> str:
         """Run one tool call. Raises ToolError for problems the model should fix."""
+        self.refresh()
         if name == "search_code":
             return self.search_code(args["query"])
         if name == "read_file":
@@ -162,3 +231,12 @@ class CodeTools:
         if name == "grep":
             return self.grep(args["pattern"])
         raise ToolError(f"Unknown tool {name}")
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    """(modification time, size) of a file, or None if it doesn't exist."""
+    try:
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return (st.st_mtime_ns, st.st_size)
