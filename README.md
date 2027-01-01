@@ -53,6 +53,12 @@ cp .env.example .env            # then put your Anthropic API key in .env
 .venv/bin/python -m agent.cli agent "how does a new user become boss?"   # step 3, with a tool trace
 ```
 
+Tests (no API key needed; they use a small fake repo in a temporary folder):
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
 ### Example (step 2, `ask`)
 
 ```
