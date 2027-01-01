@@ -35,25 +35,31 @@ included.
 | 3 | Agent: the LLM calls tools (`search_code`, `read_file`, `grep`) in a loop | done |
 | 4 | MCP server: the same tools for Claude Code and any other MCP client | done |
 | 5 | Evals: 20-30 questions with expected facts and sources; score retrieval, correctness, faithfulness, cost | |
-| 6 | Experiments measured by the evals: embeddings vs BM25, chunking, prompts, models (incl. Azure OpenAI) | |
+| 6 | Search by meaning: embeddings (Voyage `voyage-code-4`) in Postgres + pgvector, and hybrid search with BM25 | built; step 5 will measure it |
+| 7 | Experiments measured by the evals: BM25 vs vector vs hybrid, chunking, prompts, models (incl. Azure OpenAI) | |
 
 ## Run
 
-Python 3.11+ (the MCP SDK needs it).
+Python 3.11+ (the MCP SDK needs it), and Docker for the database that search by meaning uses.
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env            # then put your Anthropic API key in .env
+cp .env.example .env            # then fill in the keys: Anthropic, Voyage, a Postgres password
+docker compose up -d            # Postgres + pgvector on 127.0.0.1:5432 (step 6)
 
-.venv/bin/python -m agent.cli index                                   # -> data/chunks.json
-.venv/bin/python -m agent.cli search "how does a new user become boss"
+.venv/bin/python -m agent.cli index                  # -> data/chunks.json, and embeds the chunks
+.venv/bin/python -m agent.cli search "how does a new user become boss"                  # BM25
+.venv/bin/python -m agent.cli search "how does a new user become boss" --mode hybrid    # step 6
 .venv/bin/python -m agent.cli ask "how does a new user become boss"
 .venv/bin/python -m agent.cli ask "where are Lambda zips stored?" -k 5 --show-context
 .venv/bin/python -m agent.cli agent "how does a new user become boss?"   # step 3, with a tool trace
 ```
 
-Tests (no API key needed; they use a small fake repo in a temporary folder):
+Without Docker or a Voyage key, `index --no-embed` builds only `data/chunks.json`, and the tools
+use keyword search (BM25).
+
+Tests (no API key or database needed; they use a small fake repo and a fake vector search):
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
@@ -140,7 +146,10 @@ claude mcp list                     # emenu-code ... ✓ Connected
 
 Then ask Claude Code something like "use emenu-code to find where the waiter app sends an order
 to the kitchen". It calls `search_code`, `read_file` and `grep` and cites `repo/path:lines`.
-Re-run `python -m agent.cli index` after the repos change, so the tools see new files.
+Edited files are read fresh on every call. After adding or deleting files, re-run
+`python -m agent.cli index`; the server picks up the new index on its next call, without a
+restart. `search_code` searches by meaning and keywords (step 6) while Postgres is running;
+if it isn't, the result says so and uses keywords only.
 
 To try the tools by hand, the MCP Inspector opens a small web page for calling them:
 
@@ -209,3 +218,43 @@ question ─▶ Claude ─▶ tool call? ─ yes ─▶ run it locally, send the
   allow it without asking each time.
 - **stdio**: the server speaks MCP on stdin/stdout and logs to stderr, so nothing may print to
   stdout. Built with the official Python SDK (`mcp` 2.x, `MCPServer`).
+
+### Step 6: search by meaning
+
+```
+index:  chunk ─▶ Voyage voyage-code-4 (as a document) ─▶ 1024 numbers ─▶ Postgres (pgvector, HNSW)
+search: question ─▶ Voyage (as a query) ─▶ nearest chunks by cosine distance ─┐
+        question ─▶ BM25 ───────────────────────────────────────────────────────┴─▶ fuse by rank
+```
+
+- **Why**: BM25 only matches words that appear in the code. "How does a new user become boss"
+  ranks the handler of `emenu_post_confirmation/index.mjs` 6th with BM25, because the code
+  says `assignedRole` and `AdminAddUserToGroupCommand`; search by meaning ranks it 1st.
+- **Embeddings** (`agent/vectors.py`): each chunk is embedded as its `repo/path` line plus its
+  code, with `voyage-code-4` (trained on code). Voyage vectors have length 1, so cosine
+  distance is used. The full index is about 210K tokens and takes about 20 seconds.
+- **Storage**: a `chunks` table in Postgres with a `vector(1024)` column and an HNSW index
+  (`docker-compose.yml`, bound to 127.0.0.1 only, password from `.env`).
+- **Re-indexing pays only for changes**: each row stores a hash of the model and the embedded
+  text. Unchanged chunks reuse their vector, even when their line range moved, and each batch
+  is saved as it arrives, so an interrupted run continues where it stopped.
+- **Hybrid search** (`agent/hybrid.py`): the top 20 of each list are fused with reciprocal rank
+  fusion, `1 / (60 + rank)` per list. It uses ranks only, because BM25 scores and cosine
+  similarities aren't on the same scale.
+- **In the tools**: `search_code` uses hybrid by default; `EMENU_SEARCH_MODE=bm25|vector|hybrid`
+  switches it, for comparing them in the evals. If Postgres or Voyage is unavailable, it says so
+  in the result, uses BM25, and tries again after a minute.
+
+First comparison, rank of the chunk that answers the question (6 questions, not yet an eval):
+
+| Question | BM25 | Vector | Hybrid |
+|---|---|---|---|
+| how does a new user become boss | 6 | **1** | **1** |
+| stop a free restaurant from adding more tables | 5 | **1** | 3 |
+| what happens when the printer can't be reached | **1** | **1** | **1** |
+| `getTableLimit` | **1** | **1** | **1** |
+| `SendEmailCommand` | **1** | **1** | **1** |
+| `WEB_CLIENT_ID_PARAM` | **2** | 3 | **2** |
+
+Hybrid was never worse than the weaker of the two, and vector search did better on exact
+names than expected. Step 5 turns this into a measured eval.

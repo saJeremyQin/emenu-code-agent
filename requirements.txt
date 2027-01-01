@@ -2,3 +2,7 @@ anthropic>=2.14,<3
 mcp>=2.4,<3
 # grep with a time limit (the standard re module has none)
 regex>=2025
+# Embedding search (step 6)
+voyageai>=0.6,<0.7
+psycopg[binary]>=3.3,<4
+pgvector>=0.4,<0.5
