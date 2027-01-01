@@ -4,6 +4,7 @@
     python -m agent.cli index --no-embed      # chunks.json only (no Postgres or Voyage needed)
     python -m agent.cli search "question"     # show the best-matching chunks (BM25)
     python -m agent.cli search "question" --mode vector   # ... by embedding similarity
+    python -m agent.cli search "question" --mode hybrid   # ... both, fused by rank
     python -m agent.cli ask "question"        # answer with Claude, citing files and lines
     python -m agent.cli agent "question"      # let Claude search and read the code with tools
 """
@@ -50,7 +51,13 @@ def load_chunks() -> list[dict]:
 
 def cmd_search(args):
     chunks = load_chunks()
-    if args.mode == "vector":
+    if args.mode == "hybrid":
+        from .hybrid import HybridSearch
+        from .vectors import VectorSearch
+
+        hits = vector_call(lambda: HybridSearch(chunks, VectorSearch()).search(args.query, k=args.k))
+        results = [(chunks[h.index], h.note()) for h in hits]
+    elif args.mode == "vector":
         from .vectors import VectorSearch
 
         by_id = {c["id"]: c for c in chunks}
@@ -161,8 +168,9 @@ def main():
     i.set_defaults(func=cmd_index)
     s = sub.add_parser("search", help="search the chunks, by keywords or by meaning")
     s.add_argument("query")
-    s.add_argument("--mode", choices=["bm25", "vector"], default="bm25",
-                   help="bm25 = keywords; vector = embedding similarity (needs Postgres and Voyage)")
+    s.add_argument("--mode", choices=["bm25", "vector", "hybrid"], default="bm25",
+                   help="bm25 = keywords; vector = embedding similarity; hybrid = both, fused by rank "
+                        "(vector and hybrid need Postgres and Voyage)")
     s.add_argument("-k", type=int, default=5, help="number of results")
     s.add_argument("--lines", type=int, default=8, help="preview lines per result")
     s.set_defaults(func=cmd_search)
