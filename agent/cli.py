@@ -1,7 +1,9 @@
 """Command line entry point.
 
-    python -m agent.cli index                 # read the repos, save data/chunks.json
-    python -m agent.cli search "question"     # show the best-matching chunks
+    python -m agent.cli index                 # read the repos, save data/chunks.json, embed into pgvector
+    python -m agent.cli index --no-embed      # chunks.json only (no Postgres or Voyage needed)
+    python -m agent.cli search "question"     # show the best-matching chunks (BM25)
+    python -m agent.cli search "question" --mode vector   # ... by embedding similarity
     python -m agent.cli ask "question"        # answer with Claude, citing files and lines
     python -m agent.cli agent "question"      # let Claude search and read the code with tools
 """
@@ -20,7 +22,7 @@ REPOS = [ROOT.parent / name for name in REPO_NAMES]
 CHUNKS_FILE = ROOT / "data" / "chunks.json"
 
 
-def cmd_index(_args):
+def cmd_index(args):
     missing = [r.name for r in REPOS if not r.is_dir()]
     for name in missing:
         # A renamed or missing repo would otherwise drop out of the index without a word
@@ -30,6 +32,14 @@ def cmd_index(_args):
     CHUNKS_FILE.write_text(json.dumps([c.to_dict() for c in chunks], indent=1))
     files = {(c.repo, c.path) for c in chunks}
     print(f"Indexed {len(chunks)} chunks from {len(files)} files -> {CHUNKS_FILE.relative_to(ROOT)}")
+    if args.no_embed:
+        return
+    from .vectors import EMBED_MODEL, build_index
+
+    print(f"Embedding with {EMBED_MODEL} into Postgres...", flush=True)
+    stats = vector_call(build_index, [c.to_dict() for c in chunks])
+    print(f"Stored {stats.chunks} vectors: {stats.embedded} embedded ({stats.tokens:,} Voyage tokens), "
+          f"{stats.reused} unchanged and reused")
 
 
 def load_chunks() -> list[dict]:
@@ -39,9 +49,23 @@ def load_chunks() -> list[dict]:
 
 
 def cmd_search(args):
-    from .rag import retrieve
-    for rank, c in enumerate(retrieve(load_chunks(), args.query, k=args.k), 1):
-        print(f"\n#{rank}  {c['id']}")
+    chunks = load_chunks()
+    if args.mode == "vector":
+        from .vectors import VectorSearch
+
+        by_id = {c["id"]: c for c in chunks}
+        hits = vector_call(lambda: VectorSearch().search(args.query, k=args.k))
+        # A chunk missing from chunks.json means the two indexes are out of step
+        results = [(by_id[i], f"similarity {score:.3f}") for i, score in hits if i in by_id]
+        if len(results) < len(hits):
+            print("Warning: some vectors are not in data/chunks.json. Run: python -m agent.cli index",
+                  file=sys.stderr)
+    else:
+        from .rag import retrieve
+
+        results = [(c, "") for c in retrieve(chunks, args.query, k=args.k)]
+    for rank, (c, note) in enumerate(results, 1):
+        print(f"\n#{rank}  {c['id']}" + (f"  ({note})" if note else ""))
         preview = c["text"].strip("\n").splitlines()[: args.lines]
         print("\n".join("    " + line for line in preview))
 
@@ -78,6 +102,17 @@ def call_api(fn, *args, **kwargs):
         if "authentication method" not in str(e):
             raise
         sys.exit("No API key found. Put ANTHROPIC_API_KEY=... in .env (see README).")
+
+
+def vector_call(fn, *args, **kwargs):
+    """Run an embedding-search step, turning setup problems into short messages."""
+    from .vectors import VectorStoreError
+
+    load_env()
+    try:
+        return fn(*args, **kwargs)
+    except VectorStoreError as e:
+        sys.exit(str(e))
 
 
 def cmd_ask(args):
@@ -121,9 +156,13 @@ def cmd_agent(args):
 def main():
     parser = argparse.ArgumentParser(prog="agent")
     sub = parser.add_subparsers(required=True)
-    sub.add_parser("index", help="chunk the eMenu repos").set_defaults(func=cmd_index)
-    s = sub.add_parser("search", help="keyword search over the chunks")
+    i = sub.add_parser("index", help="chunk the eMenu repos and embed the chunks")
+    i.add_argument("--no-embed", action="store_true", help="only write data/chunks.json")
+    i.set_defaults(func=cmd_index)
+    s = sub.add_parser("search", help="search the chunks, by keywords or by meaning")
     s.add_argument("query")
+    s.add_argument("--mode", choices=["bm25", "vector"], default="bm25",
+                   help="bm25 = keywords; vector = embedding similarity (needs Postgres and Voyage)")
     s.add_argument("-k", type=int, default=5, help="number of results")
     s.add_argument("--lines", type=int, default=8, help="preview lines per result")
     s.set_defaults(func=cmd_search)
