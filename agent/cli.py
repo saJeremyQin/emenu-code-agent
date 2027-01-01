@@ -15,7 +15,7 @@ from pathlib import Path
 from .chunking import chunk_repos
 
 ROOT = Path(__file__).resolve().parent.parent          # emenu-code-agent/
-REPO_NAMES = ("eMenu-backend", "eMenu-admin", "emenu-app", "emenu-web")
+REPO_NAMES = ("emenu-backend", "emenu-admin", "emenu-app", "emenu-web")
 REPOS = [ROOT.parent / name for name in REPO_NAMES]
 CHUNKS_FILE = ROOT / "data" / "chunks.json"
 
