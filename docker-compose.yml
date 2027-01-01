@@ -1,0 +1,28 @@
+# Postgres with the pgvector extension, for embedding search (step 6).
+#
+#   docker compose up -d      # start it (and again after a reboot, if it isn't running)
+#   docker compose down       # stop it; the data stays in the pgdata volume
+#
+# The password comes from POSTGRES_PASSWORD in .env (git-ignored). The port is bound to
+# 127.0.0.1 only, so nothing outside this machine can reach the database.
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: emenu
+      POSTGRES_DB: emenu_code
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U emenu -d emenu_code"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  pgdata:
